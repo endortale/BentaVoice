@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <meta name="theme-color" content="#0f1115" />
+    <title>BentaVoice</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main class="app">
+      <section id="lobby-screen" class="screen">
+        <h1>BentaVoice</h1>
+        <input id="username-input" placeholder="Ваш ник" maxlength="20" autocomplete="nickname" />
+        <button id="create-room-btn">Создать пати</button>
+        <div class="join"><input id="room-code-input" placeholder="Код из 6 цифр" maxlength="6" inputmode="numeric" /><button id="join-room-btn">Войти</button></div>
+        <p id="error-box" role="alert"></p>
+      </section>
+      <section id="room-screen" class="screen" hidden>
+        <header><strong id="current-room-code"></strong><button id="copy-code-btn" aria-label="Копировать код">Копировать</button></header>
+        <div id="participants-list"></div>
+        <footer><button id="toggle-mic-btn">Mute</button><button id="leave-room-btn">Выйти</button></footer>
+      </section>
+    </main>
+    <div id="audio-container" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

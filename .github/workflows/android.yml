@@ -1,0 +1,112 @@
+﻿name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and Build-Tools
+        run: |
+          sdkmanager --install "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
+
+      - name: Setup Rust & Android Targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Install dependencies & Init Android
+        working-directory: party-voice
+        run: |
+          npm install
+          npx tauri android init
+
+      - name: Patch AndroidManifest.xml & MainActivity.kt for Gaming Audio
+        working-directory: party-voice
+        run: |
+          python3 - << 'EOF'
+          import glob, os
+
+          # 1. Добавляем права микрофона и Bluetooth в AndroidManifest.xml
+          manifest_path = "src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              manifest = f.read()
+
+          perms = """
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+              <uses-permission android:name="android.permission.BLUETOOTH" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+          """
+          if "RECORD_AUDIO" not in manifest:
+              manifest = manifest.replace("<application", perms + "\n    <application")
+              with open(manifest_path, "w", encoding="utf-8") as f:
+                  f.write(manifest)
+
+          # 2. Патчим MainActivity.kt: удерживаем MODE_NORMAL и не забираем AudioFocus у игры
+          kt_files = glob.glob("src-tauri/gen/android/app/src/main/java/**/MainActivity.kt", recursive=True)
+          for kt_path in kt_files:
+              with open(kt_path, "r", encoding="utf-8") as f:
+                  code = f.read()
+
+              imports = "import android.content.Context\nimport android.media.AudioManager\nimport android.os.Bundle\n"
+              if "AudioManager" not in code:
+                  lines = code.splitlines()
+                  lines.insert(1, imports)
+                  code = "\n".join(lines)
+
+              override_block = """
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  enforceNormalAudioMode()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  enforceNormalAudioMode()
+              }
+
+              private fun enforceNormalAudioMode() {
+                  val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  audioManager.mode = AudioManager.MODE_NORMAL
+                  audioManager.isSpeakerphoneOn = false
+              }
+          }
+          """
+              idx = code.rfind("}")
+              if idx != -1 and "enforceNormalAudioMode" not in code:
+                  code = code[:idx] + override_block
+                  with open(kt_path, "w", encoding="utf-8") as f:
+                      f.write(code)
+          EOF
+
+      - name: Build APK
+        working-directory: party-voice
+        run: npx tauri android build --apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BentaVoice-Android-APK
+          path: party-voice/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
