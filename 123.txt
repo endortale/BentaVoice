@@ -1,0 +1,1375 @@
+﻿йоу это уберешь короче
+=== FILE: index.js ===
+import express from 'express';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import { AccessToken } from 'livekit-server-sdk';
+
+dotenv.config();
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+app.get('/', (req, res) => {
+  res.send('BentaVoice Party Server is running!');
+});
+
+app.post('/join', async (req, res) => {
+  try {
+    const { roomCode, username } = req.body;
+
+    if (!roomCode || !username) {
+      return res.status(400).json({ error: 'Нужны roomCode и username' });
+    }
+
+    const at = new AccessToken(
+      process.env.LIVEKIT_API_KEY,
+      process.env.LIVEKIT_API_SECRET,
+      {
+        identity: `${username}_${Math.floor(1000 + Math.random() * 9000)}`,
+        name: username,
+        ttl: '6h',
+      }
+    );
+
+    at.addGrant({
+      roomJoin: true,
+      room: String(roomCode).trim(),
+      canPublish: true,
+      canSubscribe: true,
+    });
+
+    const token = await at.toJwt();
+
+    res.json({
+      token,
+      url: process.env.LIVEKIT_URL,
+    });
+  } catch (error) {
+    console.error('Ошибка генерации токена:', error);
+    res.status(500).json({ error: 'Не удалось создать токен' });
+  }
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(`Сервер запущен на порту ${PORT}`);
+});
+
+
+
+=== FILE: package.json ===
+{
+  "name": "party-server",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "start": "node index.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "livekit-server-sdk": "^2.21.0"
+  }
+}
+
+
+
+=== FILE: .github\workflows\android.yml ===
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Install Android NDK and Build-Tools
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
+
+      - name: Setup Rust & Android Targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install dependencies & Init Android
+        working-directory: party-voice
+        run: |
+          npm install
+          rm -rf src-tauri/gen/android
+          npx tauri android init
+
+      - name: Configure Background Foreground Service & Permissions
+        working-directory: party-voice
+        run: |
+          python3 - << 'EOF'
+          import glob, os
+
+          kt_files = glob.glob("src-tauri/gen/android/app/src/main/java/**/MainActivity.kt", recursive=True)
+          if kt_files:
+              main_kt = kt_files[0]
+              pkg_dir = os.path.dirname(main_kt)
+              with open(main_kt, "r", encoding="utf-8") as f:
+                  first_line = f.readline().strip()
+              pkg_name = first_line.replace("package ", "")
+
+              service_code = f"""package {pkg_name}
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.content.Intent
+          import android.os.Build
+          import android.os.IBinder
+
+          class VoiceKeepAliveService : Service() {{
+              override fun onCreate() {{
+                  super.onCreate()
+                  val channelId = "bentavoice_bg_channel"
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                      val channel = NotificationChannel(
+                          channelId,
+                          "BentaVoice Active Call",
+                          NotificationManager.IMPORTANCE_LOW
+                      )
+                      getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+                  }}
+                  val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                      Notification.Builder(this, channelId)
+                  }} else {{
+                      Notification.Builder(this)
+                  }}
+                  val notification = builder
+                      .setContentTitle("BentaVoice")
+                      .setContentText("Голосовой чат работает в фоне")
+                      .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                      .build()
+                  startForeground(101, notification)
+              }}
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {{
+                  return START_STICKY
+              }}
+
+              override fun onBind(intent: Intent?): IBinder? = null
+          }}
+          """
+              with open(os.path.join(pkg_dir, "VoiceKeepAliveService.kt"), "w", encoding="utf-8") as f:
+                  f.write(service_code)
+
+              with open(main_kt, "r", encoding="utf-8") as f:
+                  m_code = f.read()
+
+              start_snippet = """
+                  val serviceIntent = android.content.Intent(this, VoiceKeepAliveService::class.java)
+                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                      startForegroundService(serviceIntent)
+                  } else {
+                      startService(serviceIntent)
+                  }
+              """
+              if "VoiceKeepAliveService" not in m_code:
+                  if "super.onCreate(savedInstanceState)" in m_code:
+                      m_code = m_code.replace(
+                          "super.onCreate(savedInstanceState)",
+                          "super.onCreate(savedInstanceState)\n" + start_snippet
+                      )
+                  else:
+                      on_create_hook = f"""
+              override fun onCreate(savedInstanceState: android.os.Bundle?) {{
+                  super.onCreate(savedInstanceState)
+                  {start_snippet}
+              }}
+          }}"""
+                      last_brace = m_code.rfind("}")
+                      m_code = m_code[:last_brace] + on_create_hook
+
+                  with open(main_kt, "w", encoding="utf-8") as f:
+                      f.write(m_code)
+
+          manifest_path = "src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              manifest = f.read()
+
+          perms = """
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+              <uses-permission android:name="android.permission.BLUETOOTH" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+          """
+          if "FOREGROUND_SERVICE" not in manifest:
+              manifest = manifest.replace("<application", perms + "\n    <application")
+
+          service_tag = """
+                  <service
+                      android:name=".VoiceKeepAliveService"
+                      android:enabled="true"
+                      android:exported="false"
+                      android:foregroundServiceType="microphone" />
+              </application>"""
+          if "VoiceKeepAliveService" not in manifest:
+              manifest = manifest.replace("</application>", service_tag)
+
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(manifest)
+          EOF
+
+      - name: Build Release APK (aarch64)
+        working-directory: party-voice
+        run: npx tauri android build --apk --target aarch64
+
+      - name: Sign Release APK
+        working-directory: party-voice
+        run: |
+          keytool -genkey -v -keystore release.keystore -alias bentavoice -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=BentaVoice, OU=Dev, O=BentaVoice, L=City, S=State, C=US"
+          mkdir -p signed_apk
+          for apk in $(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk"); do
+            $ANDROID_HOME/build-tools/34.0.0/zipalign -v -p 4 "$apk" "signed_apk/aligned.apk"
+            $ANDROID_HOME/build-tools/34.0.0/apksigner sign --ks release.keystore --ks-pass pass:123456 --key-pass pass:123456 --out "signed_apk/BentaVoice-release.apk" "signed_apk/aligned.apk"
+            rm -f "signed_apk/aligned.apk"
+            break
+          done
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BentaVoice-Android-APK
+          path: party-voice/signed_apk/BentaVoice-release.apk
+
+
+
+=== FILE: party-server\index.js ===
+import express from 'express';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import { AccessToken } from 'livekit-server-sdk';
+
+dotenv.config();
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+app.get('/', (req, res) => {
+  res.send('BentaVoice Party Server is running!');
+});
+
+app.post('/join', async (req, res) => {
+  try {
+    const { roomCode, username } = req.body;
+
+    if (!roomCode || !username) {
+      return res.status(400).json({ error: 'Нужны roomCode и username' });
+    }
+
+    const at = new AccessToken(
+      process.env.LIVEKIT_API_KEY,
+      process.env.LIVEKIT_API_SECRET,
+      {
+        identity: `${username}_${Math.floor(1000 + Math.random() * 9000)}`,
+        name: username,
+        ttl: '6h',
+      }
+    );
+
+    at.addGrant({
+      roomJoin: true,
+      room: String(roomCode).trim(),
+      canPublish: true,
+      canSubscribe: true,
+    });
+
+    const token = await at.toJwt();
+
+    res.json({
+      token,
+      url: process.env.LIVEKIT_URL,
+    });
+  } catch (error) {
+    console.error('Ошибка генерации токена:', error);
+    res.status(500).json({ error: 'Не удалось создать токен' });
+  }
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(`Сервер запущен на порту ${PORT}`);
+});
+
+
+
+=== FILE: party-server\package.json ===
+{
+  "name": "party-server",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "start": "node index.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "jose": "^6.3.1",
+    "livekit-server-sdk": "^2.21.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  }
+}
+
+
+
+=== FILE: party-server\worker.js ===
+import { SignJWT } from 'jose';
+
+const cors = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+};
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+
+async function directory(env, path, method = 'GET', data) {
+  const id = env.PARTY_DIRECTORY.idFromName('bentavoice-parties');
+  return env.PARTY_DIRECTORY.get(id).fetch(`https://directory/${path}`, {
+    method, headers: { 'Content-Type': 'application/json' }, body: data ? JSON.stringify(data) : undefined,
+  });
+}
+
+export class PartyDirectory {
+  constructor(ctx) { this.ctx = ctx; }
+
+  async fetch(request) {
+    const url = new URL(request.url), code = url.searchParams.get('code');
+    if (request.method === 'GET' && url.pathname === '/room') {
+      const rooms = await this.ctx.storage.get('rooms') || {}, party = rooms[code];
+      if (!party) return json({ error: 'РџР°С‚Рё РЅРµ РЅР°Р№РґРµРЅР°' }, 404);
+      const members = Object.values(party.members).map(member => ({
+        ...member, status: Date.now() - member.lastSeen > 120000 ? 'offline' : member.status,
+      }));
+      return json({ ...party, members });
+    }
+    if (request.method !== 'POST') return json({ error: 'Not found' }, 404);
+    const data = await request.json(), roomCode = String(data.roomCode || '');
+    if (!/^\d{6}$/.test(roomCode)) return json({ error: 'РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ РєРѕРґ РєРѕРјРЅР°С‚С‹' }, 400);
+    let result;
+    await this.ctx.storage.transaction(async storage => {
+      const rooms = await storage.get('rooms') || {};
+      let party = rooms[roomCode];
+      if (url.pathname === '/create') {
+        if (party) { result = { error: 'РљРѕРґ СѓР¶Рµ Р·Р°РЅСЏС‚' }; return; }
+        party = { id: crypto.randomUUID(), roomCode, name: String(data.name || 'РЎРєРІР°Рґ РґР»СЏ РєР°С‚РѕРє').slice(0, 40), createdAt: Date.now(), members: {} };
+      } else if (!party && url.pathname === '/join') {
+        party = { id: crypto.randomUUID(), roomCode, name: 'РџР°С‚Рё ' + roomCode, createdAt: Date.now(), members: {} };
+      } else if (!party) { result = { error: 'РџР°С‚Рё РЅРµ РЅР°Р№РґРµРЅР°' }; return; }
+      if (url.pathname === '/join' || url.pathname === '/presence' || url.pathname === '/leave') {
+        const userId = String(data.userId || '');
+        if (!userId) { result = { error: 'РќСѓР¶РµРЅ userId' }; return; }
+        const previous = party.members[userId] || { userId, joinedAt: Date.now() };
+        party.members[userId] = { ...previous, username: String(data.username || previous.username || 'РРіСЂРѕРє').slice(0, 20), status: url.pathname === '/join' ? 'in_voice' : url.pathname === '/leave' ? 'online' : 'in_voice', lastSeen: Date.now() };
+      }
+      rooms[roomCode] = party;
+      await storage.put('rooms', rooms);
+      result = { party };
+    });
+    return json(result, result?.error ? url.pathname === '/create' ? 409 : 404 : 200);
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
+    const url = new URL(request.url);
+    try {
+      if (request.method === 'GET' && url.pathname === '/') return new Response('BentaVoice Cloudflare Worker is running!', { headers: cors });
+      if (request.method === 'POST' && url.pathname === '/parties/create') {
+        const data = await request.json();
+        return directory(env, 'create', 'POST', data);
+      }
+      if (request.method === 'GET' && url.pathname === '/parties') {
+        return directory(env, `room?code=${encodeURIComponent(url.searchParams.get('roomCode') || '')}`);
+      }
+      if (request.method === 'POST' && ['/presence', '/leave'].includes(url.pathname)) {
+        const data = await request.json();
+        return directory(env, url.pathname.slice(1), 'POST', data);
+      }
+      if (request.method === 'POST' && url.pathname === '/join') {
+        const { roomCode, username, userId } = await request.json();
+        if (!roomCode || !username || !/^\d{6}$/.test(String(roomCode))) return json({ error: 'РќСѓР¶РЅС‹ roomCode Рё username (РєРѕРґ РёР· 6 С†РёС„СЂ)' }, 400);
+        const participantId = String(userId || crypto.randomUUID());
+        const member = await directory(env, 'join', 'POST', { roomCode: String(roomCode), username, userId: participantId });
+        if (!member.ok) return member;
+        const { party } = await member.json();
+        const secret = new TextEncoder().encode(env.LIVEKIT_API_SECRET);
+        const token = await new SignJWT({ name: username, video: { roomJoin: true, room: String(roomCode), canPublish: true, canSubscribe: true } })
+          .setProtectedHeader({ alg: 'HS256', typ: 'JWT' }).setIssuer(env.LIVEKIT_API_KEY).setSubject(participantId).setIssuedAt().setExpirationTime('6h').sign(secret);
+        return json({ token, url: env.LIVEKIT_URL, userId: participantId, party });
+      }
+      return new Response('Not Found', { status: 404, headers: cors });
+    } catch (error) {
+      return json({ error: 'РќРµ СѓРґР°Р»РѕСЃСЊ РѕР±СЂР°Р±РѕС‚Р°С‚СЊ Р·Р°РїСЂРѕСЃ', detail: error instanceof Error ? error.message : 'Unknown error' }, 500);
+    }
+  },
+};
+
+
+
+=== FILE: party-server\wrangler.toml ===
+name = "bentavoice-server"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[[durable_objects.bindings]]
+name = "PARTY_DIRECTORY"
+class_name = "PartyDirectory"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PartyDirectory"]
+
+[vars]
+LIVEKIT_URL = "wss://bentavoice-id07nddu.livekit.cloud"
+LIVEKIT_API_KEY = "APIcQvJkPv72B4P"
+LIVEKIT_API_SECRET = "jTTLQFCpbICsTgqPZ9amL0AEBux5E0uDYK4IdrKamUB"
+
+
+
+=== FILE: party-voice\index.html ===
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <meta name="theme-color" content="#0f1115" />
+    <title>BentaVoice</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main class="app">
+      <section id="lobby-screen" class="screen">
+        <h1>BentaVoice</h1>
+        <input id="username-input" placeholder="Р’Р°С€ РЅРёРє" maxlength="20" autocomplete="nickname" />
+        <input id="party-name-input" placeholder="РќР°Р·РІР°РЅРёРµ РЅРѕРІРѕР№ РїР°С‚Рё" maxlength="40" />
+        <button id="create-room-btn">РЎРѕР·РґР°С‚СЊ РїР°С‚Рё</button>
+        <div class="join"><input id="room-code-input" placeholder="РљРѕРґ РёР· 6 С†РёС„СЂ" maxlength="6" inputmode="numeric" /><button id="join-room-btn">Р’РѕР№С‚Рё</button></div>
+        <p id="error-box" role="alert"></p>
+        <h2>РњРѕРё РїР°С‚Рё</h2>
+        <div id="my-parties"></div>
+      </section>
+      <section id="room-screen" class="screen" hidden>
+        <header><div><h1 id="current-party-name"></h1><strong id="current-room-code"></strong></div><button id="copy-code-btn" aria-label="РљРѕРїРёСЂРѕРІР°С‚СЊ РєРѕРґ">РљРѕРїРёСЂРѕРІР°С‚СЊ</button></header>
+        <h2>РЈС‡Р°СЃС‚РЅРёРєРё РїР°С‚Рё</h2>
+        <div id="party-roster"></div>
+        <h2>Р’ РіРѕР»РѕСЃРµ</h2>
+        <div id="participants-list"></div>
+        <footer><button id="toggle-mic-btn">Mute</button><button id="leave-room-btn">Р’С‹Р№С‚Рё</button></footer>
+      </section>
+    </main>
+    <div id="audio-container" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
+
+
+
+=== FILE: party-voice\package.json ===
+{
+  "name": "party-voice",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-opener": "^2",
+    "livekit-client": "^2.26.3"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.16"
+  }
+}
+
+
+
+=== FILE: party-voice\tsconfig.json ===
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "useDefineForClassFields": true,
+    "module": "ESNext",
+    "lib": ["ES2020", "DOM"],
+    "skipLibCheck": true,
+
+    /* Bundler mode */
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+
+    /* Linting */
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["src"]
+}
+
+
+
+=== FILE: party-voice\vite.config.ts ===
+import { defineConfig } from "vite";
+// @ts-expect-error type error without @types/node package
+import process from "node:process";
+const host = process.env.TAURI_DEV_HOST;
+
+// https://vite.dev/config/
+export default defineConfig(() => ({
+
+  // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
+  //
+  // 1. prevent Vite from obscuring rust errors
+  clearScreen: false,
+  // 2. tauri expects a fixed port, fail if that port is not available
+  server: {
+    port: 1420,
+    strictPort: true,
+    host: host || false,
+    hmr: host
+      ? {
+          protocol: "ws",
+          host,
+          port: 1421,
+        }
+      : undefined,
+    watch: {
+      // 3. tell Vite to ignore watching `src-tauri`
+      ignored: ["**/src-tauri/**"],
+    },
+  },
+}));
+
+
+
+=== FILE: party-voice\.vscode\extensions.json ===
+{
+  "recommendations": ["tauri-apps.tauri-vscode", "rust-lang.rust-analyzer"]
+}
+
+
+
+=== FILE: party-voice\src\main.ts ===
+import { Room, RoomEvent, Track, type RemoteParticipant, type RemoteTrack, type RemoteTrackPublication } from 'livekit-client';
+
+type Member = { userId: string; username: string; status: 'online' | 'in_voice' | 'offline' };
+type Party = { id: string; roomCode: string; name: string; members?: Member[] };
+const API = 'https://bentavoice-server.nxllisx137.workers.dev';
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const lobby = $('lobby-screen'), screen = $('room-screen'), users = $('participants-list'), roster = $('party-roster'), audioBox = $('audio-container'), error = $('error-box');
+const nameInput = $('username-input') as HTMLInputElement, codeInput = $('room-code-input') as HTMLInputElement;
+const userId = localStorage.getItem('bv-user-id') || crypto.randomUUID();
+localStorage.setItem('bv-user-id', userId);
+let room: Room | undefined, code = '', muted = false, timer = 0, audioContext: AudioContext | undefined, silentSource: OscillatorNode | undefined;
+const volumes = new Map<string, number>(), audios = new Map<string, HTMLMediaElement>();
+const parties = JSON.parse(localStorage.getItem('bv-parties') || '[]') as Party[];
+nameInput.value = localStorage.getItem('bv-name') ?? '';
+
+async function api<T>(path: string, data?: object): Promise<T> {
+  const response = await fetch(`${API}${path}`, { method: data ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json' }, body: data ? JSON.stringify(data) : undefined });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || `РЎРµСЂРІРµСЂ: ${response.status}`);
+  return result as T;
+}
+function remember(party: Party) {
+  const index = parties.findIndex(item => item.roomCode === party.roomCode);
+  if (index < 0) parties.unshift({ ...party, members: undefined });
+  else parties[index] = { ...parties[index], ...party, members: undefined };
+  localStorage.setItem('bv-parties', JSON.stringify(parties));
+  drawParties();
+}
+function drawParties() {
+  const list = $('my-parties'); list.replaceChildren();
+  parties.forEach(party => {
+    const button = document.createElement('button'); button.className = 'party-entry';
+    const title = document.createElement('strong'), roomCode = document.createElement('span');
+    title.textContent = party.name; roomCode.textContent = party.roomCode; button.append(title, roomCode);
+    button.onclick = () => void join(party.roomCode, party.name); list.append(button);
+  });
+}
+function renderVoice(speakers: string[] = []) {
+  if (!room) return;
+  users.replaceChildren();
+  [room.localParticipant, ...room.remoteParticipants.values()].forEach(participant => {
+    const local = participant === room?.localParticipant, card = document.createElement('article');
+    card.className = `participant${speakers.includes(participant.identity) ? ' speaking' : ''}`;
+    const title = document.createElement('strong'); title.className = 'participant-name';
+    title.textContent = `${participant.name || participant.identity}${local ? ' (Р’С‹)' : ''}`; card.append(title);
+    if (!local) {
+      const slider = document.createElement('input'); slider.className = 'volume'; slider.type = 'range'; slider.min = '0'; slider.max = '100';
+      slider.value = String(volumes.get(participant.identity) ?? 100);
+      slider.oninput = () => { const value = Number(slider.value); volumes.set(participant.identity, value); const audio = audios.get(participant.identity); if (audio) audio.volume = value / 100; };
+      card.append(slider);
+    }
+    users.append(card);
+  });
+}
+function renderRoster(members: Member[]) {
+  roster.replaceChildren();
+  members.forEach(member => {
+    const row = document.createElement('div'), avatar = document.createElement('span'), name = document.createElement('strong'), status = document.createElement('span');
+    const hue = [...member.userId].reduce((hash, char) => hash + char.charCodeAt(0), 0) % 360;
+    row.className = 'member'; avatar.className = 'avatar'; avatar.style.backgroundColor = `hsl(${hue} 65% 70%)`; avatar.textContent = member.username.slice(0, 1).toUpperCase();
+    name.className = 'member-name'; name.textContent = member.username; status.className = `status ${member.status}`;
+    status.textContent = member.status === 'in_voice' ? 'Р’ РіРѕР»РѕСЃРµ' : member.status === 'online' ? 'Р’ СЃРµС‚Рё' : 'РћС„Р»Р°Р№РЅ';
+    row.append(avatar, name, status); roster.append(row);
+  });
+}
+async function refreshRoster() {
+  if (!code) return;
+  const party = await api<Party>(`/parties?roomCode=${encodeURIComponent(code)}`);
+  remember(party); renderRoster(party.members || []);
+  $('current-party-name').textContent = party.name;
+}
+async function presence(path: '/presence' | '/leave') {
+  if (!code) return;
+  await fetch(`${API}${path}`, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomCode: code, username: nameInput.value.trim() || 'РРіСЂРѕРє', userId }) }).catch(() => {});
+}
+function startSilentAudio() {
+  const Context = window.AudioContext;
+  if (!Context || audioContext) return;
+  audioContext = new Context(); silentSource = audioContext.createOscillator();
+  const gain = audioContext.createGain(); gain.gain.value = 0;
+  silentSource.connect(gain); gain.connect(audioContext.destination); silentSource.start();
+}
+function stopSilentAudio() {
+  silentSource?.stop(); silentSource = undefined;
+  void audioContext?.close(); audioContext = undefined;
+}
+async function resumeAudio() {
+  if (!room) return;
+  await audioContext?.resume().catch(() => {});
+  await room.startAudio().catch(() => {});
+  for (const audio of audios.values()) await audio.play().catch(() => {});
+  if (!muted && !room.localParticipant.isMicrophoneEnabled) await room.localParticipant.setMicrophoneEnabled(true).catch(() => {});
+  await refreshRoster().catch(() => {});
+}
+function cleanup(markOnline = false) {
+  if (markOnline) void presence('/leave');
+  window.clearInterval(timer); timer = 0; stopSilentAudio();
+  audios.forEach(audio => { audio.pause(); audio.srcObject = null; audio.remove(); });
+  audios.clear(); volumes.clear(); audioBox.replaceChildren(); users.replaceChildren(); roster.replaceChildren(); room = undefined; code = '';
+  muted = false; $('toggle-mic-btn').textContent = 'Mute';
+  screen.hidden = true; lobby.hidden = false; codeInput.value = ''; $('current-room-code').textContent = '';
+}
+async function join(roomCode: string, partyName?: string) {
+  if (room) return;
+  error.textContent = '';
+  const username = nameInput.value.trim() || 'РРіСЂРѕРє'; localStorage.setItem('bv-name', username);
+  try {
+    const result = await api<{ token: string; url: string; party: Party }>('/join', { roomCode, username, userId });
+    if (!result.token || !result.url) throw new Error('РќРµРєРѕСЂСЂРµРєС‚РЅС‹Р№ РѕС‚РІРµС‚ СЃРµСЂРІРµСЂР°');
+    remember({ ...result.party, name: partyName || result.party.name });
+    const liveRoom = new Room({
+      audioCaptureDefaults: { echoCancellation: true, autoGainControl: false, noiseSuppression: false, channelCount: 1, sampleRate: 48000 },
+      publishDefaults: { dtx: false, red: true, audioPreset: { maxBitrate: 64000 } },
+      disconnectOnPageLeave: false,
+      reconnectPolicy: { nextRetryDelayInMs: ({ retryCount }) => Math.min(1000 * 2 ** Math.min(retryCount, 5), 30000) },
+    });
+    room = liveRoom; code = roomCode;
+    liveRoom.on(RoomEvent.ActiveSpeakersChanged, speakers => renderVoice(speakers.map(p => p.identity)));
+    liveRoom.on(RoomEvent.ParticipantConnected, () => renderVoice());
+    liveRoom.on(RoomEvent.ParticipantDisconnected, participant => { audios.get(participant.identity)?.remove(); audios.delete(participant.identity); renderVoice(); });
+    liveRoom.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, _publication: RemoteTrackPublication, participant: RemoteParticipant) => {
+      if (track.kind !== Track.Kind.Audio) return;
+      const element = track.attach(); element.volume = (volumes.get(participant.identity) ?? 100) / 100;
+      audioBox.append(element); audios.set(participant.identity, element); void element.play().catch(() => {});
+    });
+    liveRoom.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack, _publication: RemoteTrackPublication, participant: RemoteParticipant) => {
+      track.detach().forEach(element => element.remove()); audios.delete(participant.identity);
+    });
+    liveRoom.on(RoomEvent.Reconnected, () => { void resumeAudio(); });
+    liveRoom.on(RoomEvent.Disconnected, () => { if (room === liveRoom) cleanup(true); });
+    await liveRoom.connect(result.url, result.token, { autoSubscribe: true });
+    await liveRoom.localParticipant.setMicrophoneEnabled(true);
+    $('current-room-code').textContent = roomCode; $('current-party-name').textContent = partyName || result.party.name;
+    lobby.hidden = true; screen.hidden = false; startSilentAudio(); renderVoice(); await refreshRoster();
+    timer = window.setInterval(() => { void presence('/presence'); void refreshRoster().catch(() => {}); }, 30000);
+  } catch (cause) {
+    const active = room; room = undefined; active?.disconnect(); cleanup(); error.textContent = cause instanceof Error ? cause.message : 'РќРµ СѓРґР°Р»РѕСЃСЊ РїРѕРґРєР»СЋС‡РёС‚СЊСЃСЏ';
+  }
+}
+async function createParty() {
+  const username = nameInput.value.trim() || 'РРіСЂРѕРє';
+  const name = ($('party-name-input') as HTMLInputElement).value.trim() || 'РЎРєРІР°Рґ РґР»СЏ РєР°С‚РѕРє';
+  const roomCode = String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
+  try {
+    const result = await api<{ party: Party }>('/parties/create', { roomCode, name, username, userId });
+    remember(result.party); await join(roomCode, name);
+  } catch (cause) { error.textContent = cause instanceof Error ? cause.message : 'РќРµ СѓРґР°Р»РѕСЃСЊ СЃРѕР·РґР°С‚СЊ РїР°С‚Рё'; }
+}
+
+drawParties();
+$('create-room-btn').addEventListener('click', () => void createParty());
+$('join-room-btn').addEventListener('click', () => /^\d{6}$/.test(codeInput.value) ? void join(codeInput.value) : error.textContent = 'Р’РІРµРґРёС‚Рµ РєРѕРґ РёР· 6 С†РёС„СЂ');
+codeInput.addEventListener('input', () => { codeInput.value = codeInput.value.replace(/\D/g, '').slice(0, 6); });
+$('copy-code-btn').addEventListener('click', () => void navigator.clipboard.writeText(code));
+$('toggle-mic-btn').addEventListener('click', async () => { if (!room) return; muted = !muted; await room.localParticipant.setMicrophoneEnabled(!muted); $('toggle-mic-btn').textContent = muted ? 'Unmute' : 'Mute'; });
+$('leave-room-btn').addEventListener('click', () => { const active = room; void presence('/leave'); cleanup(); active?.disconnect(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void resumeAudio(); });
+
+
+
+=== FILE: party-voice\src\style.css ===
+:root{font:16px system-ui;color:#f2f4f7;background:#0f1115;font-synthesis:none;text-rendering:optimizeLegibility}*{box-sizing:border-box}body{margin:0;min-width:280px;min-height:100vh;display:grid;place-items:center}.app{width:min(100%,420px);min-height:100vh;padding:24px;background:#0f1115;display:flex;flex-direction:column;justify-content:center}.screen{width:100%;display:flex;flex-direction:column;gap:14px}.screen[hidden]{display:none}h1{margin:0;font-size:26px}h2{margin:8px 0 0;font-size:15px;color:#aab2c0}input,button{min-width:0;border:1px solid #303540;border-radius:8px;padding:12px;background:#181b22;color:inherit;font:inherit}button{cursor:pointer}button:hover{border-color:#65d98a}.join,header,footer{display:flex;gap:10px;align-items:center}.join input{flex:1}header{justify-content:space-between}header strong{font-size:26px;letter-spacing:3px}footer button{flex:1}#leave-room-btn{background:#a92f3c;border-color:#a92f3c}#error-box{min-height:1.2em;margin:0;color:#ff7884}#my-parties,#party-roster,#participants-list{display:grid;gap:8px;max-height:32vh;overflow:auto}.party-entry,.member,.participant{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid #303540;border-radius:8px;background:#181b22}.party-entry{text-align:left}.party-entry span:last-child{margin-left:auto;color:#aab2c0}.member{padding:8px}.avatar{width:28px;height:28px;flex:none;border-radius:50%;display:grid;place-items:center;color:#101319;font-weight:700}.member-name{flex:1;overflow-wrap:anywhere}.status{font-size:12px;color:#aab2c0}.status.in_voice{color:#65d98a}.status.online{color:#f4c96b}.participant{display:grid;gap:10px}.participant.speaking{border:2px solid #54d77a}.participant-name{overflow-wrap:anywhere}.volume{width:100%;accent-color:#54d77a}@media(max-width:420px){.app{padding:18px}}
+
+
+=== FILE: party-voice\src\styles.css ===
+:root {
+  --bg-color: #0f1117;
+  --card-bg: #1a1d24;
+  --border-color: #2a2e39;
+  --accent-color: #6366f1;
+  --accent-hover: #4f46e5;
+  --danger-color: #ef4444;
+  --danger-hover: #dc2626;
+  --success-color: #22c55e;
+  --text-main: #f3f4f6;
+  --text-muted: #9ca3af;
+  --radius: 12px;
+  --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body {
+  background-color: var(--bg-color);
+  color: var(--text-main);
+  font-family: var(--font-family);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  overflow: hidden;
+}
+
+.app-container {
+  width: 100%;
+  max-width: 420px;
+  height: 100vh;
+  max-height: 850px;
+  background-color: var(--bg-color);
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+}
+
+@media (min-width: 421px) {
+  .app-container {
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius);
+    height: 90vh;
+  }
+}
+
+.screen {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: none;
+  flex-direction: column;
+  padding: 20px;
+  background-color: var(--bg-color);
+  overflow-y: auto;
+}
+
+.screen.active {
+  display: flex;
+}
+
+/* Р›РѕР±Р±Рё */
+.logo-box {
+  text-align: center;
+  margin: 30px 0 20px 0;
+}
+
+.logo-box h1 {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--text-main);
+  letter-spacing: -0.5px;
+}
+
+.subtitle {
+  font-size: 14px;
+  color: var(--text-muted);
+  margin-top: 6px;
+}
+
+.card {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.input-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.input-group label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.input-group input {
+  background-color: var(--bg-color);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 12px 14px;
+  color: var(--text-main);
+  font-size: 16px;
+  outline: none;
+  transition: border-color 0.2s;
+}
+
+.input-group input:focus {
+  border-color: var(--accent-color);
+}
+
+.action-buttons {
+  display: flex;
+  flex-direction: column;
+}
+
+.btn {
+  border: none;
+  border-radius: 8px;
+  padding: 12px 16px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s, transform 0.1s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.btn:active {
+  transform: scale(0.98);
+}
+
+.btn-primary {
+  background-color: var(--accent-color);
+  color: #fff;
+}
+
+.btn-primary:hover {
+  background-color: var(--accent-hover);
+}
+
+.btn-secondary {
+  background-color: #374151;
+  color: #fff;
+}
+
+.btn-secondary:hover {
+  background-color: #4b5563;
+}
+
+.btn-danger-sm {
+  background-color: rgba(239, 68, 68, 0.15);
+  color: var(--danger-color);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  padding: 6px 12px;
+  font-size: 13px;
+  width: auto;
+}
+
+.btn-danger-sm:hover {
+  background-color: var(--danger-color);
+  color: #fff;
+}
+
+.divider {
+  display: flex;
+  align-items: center;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12px;
+  margin: 4px 0;
+}
+
+.divider::before,
+.divider::after {
+  content: '';
+  flex: 1;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.divider::before {
+  margin-right: 10px;
+}
+
+.divider::after {
+  margin-left: 10px;
+}
+
+.error-box {
+  background-color: rgba(239, 68, 68, 0.15);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #fca5a5;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  text-align: center;
+}
+
+.error-box.hidden {
+  display: none;
+}
+
+/* РљРѕРјРЅР°С‚Р° */
+.room-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border-color);
+  margin-bottom: 16px;
+}
+
+.room-code-display {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-color);
+  padding: 6px 12px;
+  border-radius: 8px;
+}
+
+.room-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+#current-room-code {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: var(--text-main);
+}
+
+.btn-icon {
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 14px;
+  padding: 2px;
+  opacity: 0.8;
+  transition: opacity 0.2s;
+}
+
+.btn-icon:hover {
+  opacity: 1;
+}
+
+.participants-container {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.participants-container h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.participants-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+}
+
+.participant-card {
+  background-color: var(--card-bg);
+  border: 2px solid var(--border-color);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.participant-card.speaking {
+  border-color: var(--success-color);
+  box-shadow: 0 0 12px rgba(34, 197, 94, 0.25);
+}
+
+.participant-info {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.participant-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.participant-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.participant-status {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-weight: 500;
+}
+
+.participant-status.muted {
+  background-color: rgba(239, 68, 68, 0.15);
+  color: var(--danger-color);
+}
+
+.participant-status.speaking {
+  background-color: rgba(34, 197, 94, 0.15);
+  color: var(--success-color);
+}
+
+.volume-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.volume-control input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent-color);
+  height: 4px;
+  background: var(--border-color);
+  border-radius: 2px;
+  outline: none;
+}
+
+.room-footer {
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color);
+  margin-top: auto;
+}
+
+.btn-mic {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-main);
+}
+
+.btn-mic:hover {
+  background-color: #252830;
+}
+
+.btn-mic.muted {
+  background-color: rgba(239, 68, 68, 0.15);
+  border-color: rgba(239, 68, 68, 0.3);
+  color: var(--danger-color);
+}
+
+.logo {
+  height: 6em;
+  padding: 1.5em;
+  will-change: filter;
+  transition: 0.75s;
+}
+
+.logo.tauri:hover {
+  filter: drop-shadow(0 0 2em #24c8db);
+}
+
+.row {
+  display: flex;
+  justify-content: center;
+}
+
+a {
+  font-weight: 500;
+  color: #646cff;
+  text-decoration: inherit;
+}
+
+a:hover {
+  color: #535bf2;
+}
+
+h1 {
+  text-align: center;
+}
+
+input,
+button {
+  border-radius: 8px;
+  border: 1px solid transparent;
+  padding: 0.6em 1.2em;
+  font-size: 1em;
+  font-weight: 500;
+  font-family: inherit;
+  color: #0f0f0f;
+  background-color: #ffffff;
+  transition: border-color 0.25s;
+  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.2);
+}
+
+button {
+  cursor: pointer;
+}
+
+button:hover {
+  border-color: #396cd8;
+}
+button:active {
+  border-color: #396cd8;
+  background-color: #e8e8e8;
+}
+
+input,
+button {
+  outline: none;
+}
+
+#greet-input {
+  margin-right: 5px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color: #f6f6f6;
+    background-color: #2f2f2f;
+  }
+
+  a:hover {
+    color: #24c8db;
+  }
+
+  input,
+  button {
+    color: #ffffff;
+    background-color: #0f0f0f98;
+  }
+  button:active {
+    background-color: #0f0f0f69;
+  }
+}
+
+
+
+=== FILE: party-voice\src-tauri\build.rs ===
+fn main() {
+    tauri_build::build()
+}
+
+
+
+=== FILE: party-voice\src-tauri\Cargo.toml ===
+[package]
+name = "party-voice"
+version = "0.1.0"
+description = "A Tauri App"
+authors = ["you"]
+edition = "2024"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "party_voice_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "z"
+panic = "abort"
+strip = true
+
+
+
+=== FILE: party-voice\src-tauri\tauri.conf.json ===
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "party-voice",
+  "version": "0.1.0",
+  "identifier": "com.bentavoice.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "party-voice",
+        "width": 800,
+        "height": 600
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}
+
+
+
+=== FILE: party-voice\src-tauri\capabilities\default.json ===
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Capability for the main window",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "opener:default"
+  ]
+}
+
+
+
+=== FILE: party-voice\src-tauri\src\lib.rs ===
+// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+#[tauri::command]
+fn greet(name: &str) -> String {
+    format!("Hello, {}! You've been greeted from Rust!", name)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![greet])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+
+
+=== FILE: party-voice\src-tauri\src\main.rs ===
+// Prevents additional console window on Windows in release, DO NOT REMOVE!!
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+fn main() {
+    party_voice_lib::run()
+}
+
+
+

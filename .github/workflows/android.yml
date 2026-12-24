@@ -46,7 +46,7 @@ jobs:
           rm -rf src-tauri/gen/android
           npx tauri android init
 
-      - name: Configure Background Foreground Service & Permissions
+      - name: Configure Background Service & Bluetooth A2DP Audio
         working-directory: party-voice
         run: |
           python3 - << 'EOF'
@@ -66,11 +66,31 @@ jobs:
           import android.app.NotificationChannel
           import android.app.NotificationManager
           import android.app.Service
+          import android.content.Context
           import android.content.Intent
+          import android.media.AudioManager
           import android.os.Build
+          import android.os.Handler
           import android.os.IBinder
+          import android.os.Looper
 
           class VoiceKeepAliveService : Service() {{
+              private val handler = Handler(Looper.getMainLooper())
+              private val audioEnforcer = object : Runnable {{
+                  override fun run() {{
+                      val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                      if (am.mode != AudioManager.MODE_NORMAL) {{
+                          am.mode = AudioManager.MODE_NORMAL
+                      }}
+                      if (am.isBluetoothScoOn) {{
+                          am.stopBluetoothSco()
+                          am.isBluetoothScoOn = false
+                      }}
+                      am.isSpeakerphoneOn = false
+                      handler.postDelayed(this, 1500)
+                  }}
+              }}
+
               override fun onCreate() {{
                   super.onCreate()
                   val channelId = "bentavoice_bg_channel"
@@ -93,6 +113,12 @@ jobs:
                       .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                       .build()
                   startForeground(101, notification)
+                  handler.post(audioEnforcer)
+              }}
+
+              override fun onDestroy() {{
+                  handler.removeCallbacks(audioEnforcer)
+                  super.onDestroy()
               }}
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {{
