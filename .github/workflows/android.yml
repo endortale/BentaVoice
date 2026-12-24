@@ -50,7 +50,7 @@ jobs:
         working-directory: party-voice
         run: |
           python3 - << 'EOF'
-          import glob, os
+          import glob, os, re
 
           kt_files = glob.glob("src-tauri/gen/android/app/src/main/java/**/MainActivity.kt", recursive=True)
           if kt_files:
@@ -107,24 +107,31 @@ jobs:
 
               with open(main_kt, "r", encoding="utf-8") as f:
                   m_code = f.read()
-              if "VoiceKeepAliveService" not in m_code:
-                  m_code = m_code.replace(
-                      "class MainActivity",
-                      "import android.content.Intent\nimport android.os.Build\nimport android.os.Bundle\n\nclass MainActivity"
-                  )
-                  on_create_hook = """
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  val serviceIntent = Intent(this, VoiceKeepAliveService::class.java)
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+
+              start_snippet = """
+                  val serviceIntent = android.content.Intent(this, VoiceKeepAliveService::class.java)
+                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                       startForegroundService(serviceIntent)
                   } else {
                       startService(serviceIntent)
                   }
-              }
-          }"""
-                  last_brace = m_code.rfind("}")
-                  m_code = m_code[:last_brace] + on_create_hook
+              """
+              if "VoiceKeepAliveService" not in m_code:
+                  if "super.onCreate(savedInstanceState)" in m_code:
+                      m_code = m_code.replace(
+                          "super.onCreate(savedInstanceState)",
+                          "super.onCreate(savedInstanceState)\n" + start_snippet
+                      )
+                  else:
+                      on_create_hook = f"""
+              override fun onCreate(savedInstanceState: android.os.Bundle?) {{
+                  super.onCreate(savedInstanceState)
+                  {start_snippet}
+              }}
+          }}"""
+                      last_brace = m_code.rfind("}")
+                      m_code = m_code[:last_brace] + on_create_hook
+
                   with open(main_kt, "w", encoding="utf-8") as f:
                       f.write(m_code)
 
