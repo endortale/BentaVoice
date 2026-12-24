@@ -50,7 +50,7 @@ jobs:
         working-directory: party-voice
         run: |
           python3 - << 'EOF'
-          import glob, os, re
+          import glob, os
 
           kt_files = glob.glob("src-tauri/gen/android/app/src/main/java/**/MainActivity.kt", recursive=True)
           if kt_files:
@@ -170,8 +170,20 @@ jobs:
         working-directory: party-voice
         run: npx tauri android build --apk --target aarch64
 
+      - name: Sign Release APK
+        working-directory: party-voice
+        run: |
+          keytool -genkey -v -keystore release.keystore -alias bentavoice -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=BentaVoice, OU=Dev, O=BentaVoice, L=City, S=State, C=US"
+          mkdir -p signed_apk
+          for apk in $(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk"); do
+            $ANDROID_HOME/build-tools/34.0.0/zipalign -v -p 4 "$apk" "signed_apk/aligned.apk"
+            $ANDROID_HOME/build-tools/34.0.0/apksigner sign --ks release.keystore --ks-pass pass:123456 --key-pass pass:123456 --out "signed_apk/BentaVoice-release.apk" "signed_apk/aligned.apk"
+            rm -f "signed_apk/aligned.apk"
+            break
+          done
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: BentaVoice-Android-APK
-          path: party-voice/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: party-voice/signed_apk/BentaVoice-release.apk
