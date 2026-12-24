@@ -45,12 +45,10 @@ jobs:
           npm install
           npx tauri android init
 
-      - name: Patch AndroidManifest.xml & MainActivity.kt for Gaming Audio
+      - name: Add Audio Permissions to AndroidManifest.xml
         working-directory: party-voice
         run: |
           python3 - << 'EOF'
-          import glob
-
           manifest_path = "src-tauri/gen/android/app/src/main/AndroidManifest.xml"
           with open(manifest_path, "r", encoding="utf-8") as f:
               manifest = f.read()
@@ -65,40 +63,6 @@ jobs:
               manifest = manifest.replace("<application", perms + "\n    <application")
               with open(manifest_path, "w", encoding="utf-8") as f:
                   f.write(manifest)
-
-          kt_files = glob.glob("src-tauri/gen/android/app/src/main/java/**/MainActivity.kt", recursive=True)
-          for kt_path in kt_files:
-              with open(kt_path, "r", encoding="utf-8") as f:
-                  code = f.read()
-
-              imports = "import android.content.Context\nimport android.media.AudioManager\nimport android.os.Bundle\n"
-              if "AudioManager" not in code:
-                  lines = code.splitlines()
-                  lines.insert(1, imports)
-                  code = "\n".join(lines)
-
-              override_block = """
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  enforceNormalAudioMode()
-              }
-
-              override fun onResume() {
-                  super.onResume()
-                  enforceNormalAudioMode()
-              }
-
-              private fun enforceNormalAudioMode() {
-                  val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                  audioManager.mode = AudioManager.MODE_NORMAL
-                  audioManager.isSpeakerphoneOn = false
-              }
-          """
-              idx = code.rfind("}")
-              if idx != -1 and "enforceNormalAudioMode" not in code:
-                  code = code[:idx] + override_block + "\n}"
-                  with open(kt_path, "w", encoding="utf-8") as f:
-                      f.write(code)
           EOF
 
       - name: Build APK
