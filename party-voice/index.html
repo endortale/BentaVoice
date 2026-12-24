@@ -12,12 +12,18 @@
       <section id="lobby-screen" class="screen">
         <h1>BentaVoice</h1>
         <input id="username-input" placeholder="Ваш ник" maxlength="20" autocomplete="nickname" />
+        <input id="party-name-input" placeholder="Название новой пати" maxlength="40" />
         <button id="create-room-btn">Создать пати</button>
         <div class="join"><input id="room-code-input" placeholder="Код из 6 цифр" maxlength="6" inputmode="numeric" /><button id="join-room-btn">Войти</button></div>
         <p id="error-box" role="alert"></p>
+        <h2>Мои пати</h2>
+        <div id="my-parties"></div>
       </section>
       <section id="room-screen" class="screen" hidden>
-        <header><strong id="current-room-code"></strong><button id="copy-code-btn" aria-label="Копировать код">Копировать</button></header>
+        <header><div><h1 id="current-party-name"></h1><strong id="current-room-code"></strong></div><button id="copy-code-btn" aria-label="Копировать код">Копировать</button></header>
+        <h2>Участники пати</h2>
+        <div id="party-roster"></div>
+        <h2>В голосе</h2>
         <div id="participants-list"></div>
         <footer><button id="toggle-mic-btn">Mute</button><button id="leave-room-btn">Выйти</button></footer>
       </section>
