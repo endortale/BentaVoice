@@ -49,9 +49,8 @@ jobs:
         working-directory: party-voice
         run: |
           python3 - << 'EOF'
-          import glob, os
+          import glob
 
-          # 1. Добавляем права микрофона и Bluetooth в AndroidManifest.xml
           manifest_path = "src-tauri/gen/android/app/src/main/AndroidManifest.xml"
           with open(manifest_path, "r", encoding="utf-8") as f:
               manifest = f.read()
@@ -67,7 +66,6 @@ jobs:
               with open(manifest_path, "w", encoding="utf-8") as f:
                   f.write(manifest)
 
-          # 2. Патчим MainActivity.kt: удерживаем MODE_NORMAL и не забираем AudioFocus у игры
           kt_files = glob.glob("src-tauri/gen/android/app/src/main/java/**/MainActivity.kt", recursive=True)
           for kt_path in kt_files:
               with open(kt_path, "r", encoding="utf-8") as f:
@@ -95,18 +93,17 @@ jobs:
                   audioManager.mode = AudioManager.MODE_NORMAL
                   audioManager.isSpeakerphoneOn = false
               }
-          }
           """
               idx = code.rfind("}")
               if idx != -1 and "enforceNormalAudioMode" not in code:
-                  code = code[:idx] + override_block
+                  code = code[:idx] + override_block + "\n}"
                   with open(kt_path, "w", encoding="utf-8") as f:
                       f.write(code)
           EOF
 
       - name: Build APK
         working-directory: party-voice
-        run: npx tauri android build --apk
+        run: npx tauri android build --apk --debug
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
