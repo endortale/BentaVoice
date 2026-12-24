@@ -43,6 +43,7 @@ jobs:
         working-directory: party-voice
         run: |
           npm install
+          rm -rf src-tauri/gen/android
           npx tauri android init
 
       - name: Configure Background Foreground Service & Permissions
